@@ -1,0 +1,152 @@
+import streamlit as st
+import pandas as pd
+import datetime
+import requests
+import json
+
+# Konfigurasi Halaman Streamlit
+st.set_page_config(
+    page_title="Car Fuel Tracking App",
+    page_icon="⛽",
+    layout="wide"
+)
+
+# Pautan CSV Google Sheets & Web App URL Apps Script
+SHEET_URLS = {
+    "Myvi": "https://docs.google.com/spreadsheets/d/1KtqoUqeRxkgmjN-Y_YR918tRgYqsVUTDvEFszFSY-ig/export?format=csv&gid=1440292538",
+    "Exora": "https://docs.google.com/spreadsheets/d/1KtqoUqeRxkgmjN-Y_YR918tRgYqsVUTDvEFszFSY-ig/export?format=csv&gid=0"
+}
+
+# URL Web App Google Apps Script anda
+APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwiqSkGzLdJOuGSMdSnFH_q28AJBmBnU6pIvGMPqP-UM4AfydgqAv7F6hBsnS6_VEKV/exec"
+
+st.title("🚗 Sistem Tracking & Analisis Pengisian Minyak")
+st.markdown("Pantau penggunaan minyak, kos, dan kecekapan kenderaan anda (Myvi & Exora) dengan mudah.")
+
+# Sidebar untuk pilih kereta
+car_choice = st.sidebar.selectbox("Pilih Kenderaan", ["Myvi", "Exora"])
+
+@st.cache_data(ttl=10)
+def load_data(url):
+    try:
+        df = pd.read_csv(url)
+        return df
+    except Exception as e:
+        return None
+
+# Muat turun data
+data_url = SHEET_URLS[car_choice]
+df = load_data(data_url)
+
+if df is not None and not df.empty:
+    expected_cols = ["Tarikh", "RM", "Harga_Seliter", "Liter", "Odometer"]
+    for col in expected_cols:
+        if col not in df.columns:
+            df[col] = 0
+
+    df = df.dropna(subset=["Tarikh"])
+    
+    df["Tarikh_Parsed"] = pd.to_datetime(df["Tarikh"], format="%d/%m/%Y", errors="coerce")
+    df["Tarikh_Parsed"] = df["Tarikh_Parsed"].fillna(pd.to_datetime(df["Tarikh"], errors="coerce"))
+    
+    for col in ["RM", "Harga_Seliter", "Liter", "Odometer"]:
+        if df[col].dtype == object:
+            df[col] = df[col].astype(str).str.replace(",", "").str.strip()
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+
+    df["Tahun"] = df["Tarikh_Parsed"].dt.year
+    df["Bulan"] = df["Tarikh_Parsed"].dt.to_period("M").astype(str)
+
+    menu = st.sidebar.radio("Navigasi", ["📊 Dashboard & Analisis", "📝 Key-In Data Baru", "📋 Senarai Data Asal"])
+
+    if menu == "📊 Dashboard & Analisis":
+        st.header(f"Analisis Penggunaan Minyak: {car_choice}")
+
+        total_rm = df["RM"].sum()
+        total_liter = df["Liter"].sum()
+        avg_price = df["Harga_Seliter"].mean() if len(df) > 0 else 0
+        
+        valid_odo = df[df["Odometer"] > 0]["Odometer"]
+        total_km = (valid_odo.max() - valid_odo.min()) if len(valid_odo) > 1 else 0
+        
+        km_per_liter = (total_km / total_liter) if total_liter > 0 else 0
+
+        col1, col2, col3, col4, col5 = st.columns(5)
+        col1.metric("Jumlah Kos (RM)", f"RM {total_rm:,.2f}")
+        col2.metric("Jumlah Liter", f"{total_liter:,.2f} L")
+        col3.metric("Jumlah Jarak", f"{total_km:,.0f} km")
+        col4.metric("Kecekapan (km/L)", f"{km_per_liter:.2f} km/L")
+        col5.metric("Purata Harga/L", f"RM {avg_price:.2f}")
+
+        st.divider()
+
+        st.subheader("📅 Pecahan Mengikut Tahun")
+        if not df["Tahun"].isna().all():
+            yearly_summary = df.groupby("Tahun").agg(
+                Jumlah_RM=("RM", "sum"),
+                Jumlah_Liter=("Liter", "sum"),
+                Jumlah_Isian=("RM", "count")
+            ).reset_index()
+            
+            st.dataframe(yearly_summary, use_container_width=True)
+            st.bar_chart(yearly_summary.set_index("Tahun")["Jumlah_RM"])
+        else:
+            st.info("Sila lengkapkan tarikh untuk melihat analisis tahunan.")
+
+        st.subheader("📈 Trend Kos Bulanan (RM)")
+        if not df["Bulan"].isna().all():
+            monthly_summary = df.groupby("Bulan")["RM"].sum().reset_index()
+            st.line_chart(monthly_summary.set_index("Bulan"))
+
+    elif menu == "📝 Key-In Data Baru":
+        st.header(f"Tambah Rekod Pengisian Baru ({car_choice})")
+        st.markdown("Masukkan butiran pengisian minyak. Tekan butang **Hantar ke Google Sheets** di bawah dan data akan terus masuk secara automatik!")
+
+        input_mode = st.radio("Pilih Cara Pengisian:", ["Masukkan Jumlah (RM) -> Kira Liter Auto", "Masukkan Jumlah (Liter) -> Kira RM Auto"], horizontal=True)
+
+        input_tarikh = st.date_input("Tarikh Pengisian", datetime.date.today())
+        input_harga_seliter = st.number_input("Harga Seliter (RM/L)", value=2.05, min_value=0.0, format="%.2f")
+
+        if "RM" in input_mode:
+            input_rm = st.number_input("Jumlah Harga (RM)", min_value=0.0, format="%.2f")
+            input_liter = (input_rm / input_harga_seliter) if input_harga_seliter > 0 else 0.0
+            st.info(f"💡 Dianggar Liter: **{input_liter:.2f} L**")
+        else:
+            input_liter = str(st.number_input("Jumlah Liter (L)", min_value=0.0, format="%.2f"))
+            input_liter = float(input_liter)
+            input_rm = input_liter * input_harga_seliter
+            st.info(f"💡 Dianggar Harga: **RM {input_rm:.2f}**")
+
+        input_odometer = st.number_input("Bacaan Odometer (km)", min_value=0.0, format="%.0f")
+
+        if st.button("🚀 Hantar ke Google Sheets", type="primary"):
+            formatted_date = input_tarikh.strftime("%d/%m/%Y")
+            payload = {
+                "tab": car_choice,
+                "Tarikh": formatted_date,
+                "RM": round(input_rm, 2),
+                "Harga_Seliter": input_harga_seliter,
+                "Liter": round(input_liter, 2),
+                "Odometer": int(input_odometer)
+            }
+            
+            try:
+                # Hantar data melalui POST ke Apps Script
+                response = requests.post(APPS_SCRIPT_URL, json=payload)
+                if response.status_code == 200:
+                    st.success(f"🎉 Tahniah! Data untuk {car_choice} berjaya dihantar dan direkodkan terus ke Google Sheets!")
+                    st.json(payload)
+                    st.balloons()
+                    # Kosongkan cache supaya data baru boleh dibaca serta-merta
+                    st.cache_data.clear()
+                else:
+                    st.error(f"Gagal menghantar data. Status code: {response.status_code}")
+            except Exception as e:
+                    st.error(f"Ralat sambungan: {e}")
+
+    elif menu == "📋 Senarai Data Asal":
+        st.header(f"Rekod Data Penuh: {car_choice}")
+        st.dataframe(df, use_container_width=True)
+
+else:
+    st.error("Gagal memuatkan data daripada pautan Google Sheets. Sila pastikan pautan adalah betul dan disetkan kepada 'Anyone with the link can view'.")
