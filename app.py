@@ -54,6 +54,9 @@ if df is not None and not df.empty:
             df[col] = df[col].astype(str).str.replace(",", "").str.strip()
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
 
+    # Susun ikut tarikh supaya pengiraan odometer sentiasa tepat
+    df = df.sort_values("Tarikh_Parsed").reset_index(drop=True)
+
     df["Tahun"] = df["Tarikh_Parsed"].dt.year
     df["Bulan"] = df["Tarikh_Parsed"].dt.to_period("M").astype(str)
 
@@ -67,16 +70,75 @@ if df is not None and not df.empty:
         avg_price = df["Harga_Seliter"].mean() if len(df) > 0 else 0
         
         valid_odo = df[df["Odometer"] > 0]["Odometer"]
-        total_km = (valid_odo.max() - valid_odo.min()) if len(valid_odo) > 1 else 0
         
-        km_per_liter = (total_km / total_liter) if total_liter > 0 else 0
+        # Jumlah Jarak = Bacaan odometer terkini (kumulatif)
+        latest_odo = valid_odo.max() if len(valid_odo) > 0 else 0
+        
+        # Jarak direkodkan (untuk kiraan kecekapan keseluruhan yang tepat)
+        tracked_km = (valid_odo.max() - valid_odo.min()) if len(valid_odo) > 1 else 0
+        km_per_liter = (tracked_km / total_liter) if total_liter > 0 else 0
 
         col1, col2, col3, col4, col5 = st.columns(5)
         col1.metric("Jumlah Kos (RM)", f"RM {total_rm:,.2f}")
         col2.metric("Jumlah Liter", f"{total_liter:,.2f} L")
-        col3.metric("Jumlah Jarak", f"{total_km:,.0f} km")
+        col3.metric("Jumlah Jarak (Odo)", f"{latest_odo:,.0f} km")
         col4.metric("Kecekapan (km/L)", f"{km_per_liter:.2f} km/L")
         col5.metric("Purata Harga/L", f"RM {avg_price:.2f}")
+
+        st.divider()
+
+        # --- BAHAGIAN BARU: KECEKAPAN SETIAP 6 BULAN ---
+        st.subheader("📉 Trend Kecekapan Minyak Setiap 6 Bulan (km/L)")
+        st.caption("H1 = Januari–Jun | H2 = Julai–Disember")
+
+        df_valid_date = df.dropna(subset=["Tarikh_Parsed"]).copy()
+        if not df_valid_date.empty:
+            df_valid_date["Tempoh_6Bln"] = df_valid_date["Tarikh_Parsed"].apply(
+                lambda d: f"{int(d.year)}-H1" if d.month <= 6 else f"{int(d.year)}-H2"
+            )
+
+            records_6m = []
+            prev_max_odo = None
+
+            for period, group in df_valid_date.groupby("Tempoh_6Bln", sort=True):
+                liter_6m = group["Liter"].sum()
+                odo_group = group[group["Odometer"] > 0]["Odometer"]
+
+                if not odo_group.empty:
+                    curr_max_odo = odo_group.max()
+                    curr_min_odo = odo_group.min()
+
+                    # Guna beza dengan odometer akhir 6 bulan sebelumnya supaya jurang antara tempoh dikira
+                    if prev_max_odo is not None and curr_max_odo > prev_max_odo:
+                        jarak_6m = curr_max_odo - prev_max_odo
+                    else:
+                        jarak_6m = curr_max_odo - curr_min_odo
+
+                    prev_max_odo = curr_max_odo
+                else:
+                    jarak_6m = 0
+
+                kecekapan_6m = round(jarak_6m / liter_6m, 2) if (liter_6m > 0 and jarak_6m > 0) else None
+
+                records_6m.append({
+                    "Tempoh (6 Bulan)": period,
+                    "Jarak Dipandu (km)": int(round(jarak_6m, 0)),
+                    "Jumlah Liter (L)": round(liter_6m, 2),
+                    "Kecekapan (km/L)": kecekapan_6m
+                })
+
+            df_6m = pd.DataFrame(records_6m)
+            
+            chart_6m = df_6m.dropna(subset=["Kecekapan (km/L)"]).set_index("Tempoh (6 Bulan)")["Kecekapan (km/L)"]
+            if not chart_6m.empty:
+                st.line_chart(chart_6m)
+            else:
+                st.info("Data odometer tidak mencukupi untuk memplot graf kecekapan 6 bulan.")
+
+            with st.expander("Lihat Jadual Terperinci Kecekapan 6 Bulan"):
+                st.dataframe(df_6m, use_container_width=True)
+        else:
+            st.info("Sila lengkapkan tarikh untuk melihat analisis kecekapan 6 bulan.")
 
         st.divider()
 
@@ -112,8 +174,7 @@ if df is not None and not df.empty:
             input_liter = (input_rm / input_harga_seliter) if input_harga_seliter > 0 else 0.0
             st.info(f"💡 Dianggar Liter: **{input_liter:.2f} L**")
         else:
-            input_liter = str(st.number_input("Jumlah Liter (L)", min_value=0.0, format="%.2f"))
-            input_liter = float(input_liter)
+            input_liter = st.number_input("Jumlah Liter (L)", min_value=0.0, format="%.2f")
             input_rm = input_liter * input_harga_seliter
             st.info(f"💡 Dianggar Harga: **RM {input_rm:.2f}**")
 
@@ -131,18 +192,16 @@ if df is not None and not df.empty:
             }
             
             try:
-                # Hantar data melalui POST ke Apps Script
                 response = requests.post(APPS_SCRIPT_URL, json=payload)
                 if response.status_code == 200:
                     st.success(f"🎉 Tahniah! Data untuk {car_choice} berjaya dihantar dan direkodkan terus ke Google Sheets!")
                     st.json(payload)
                     st.balloons()
-                    # Kosongkan cache supaya data baru boleh dibaca serta-merta
                     st.cache_data.clear()
                 else:
                     st.error(f"Gagal menghantar data. Status code: {response.status_code}")
             except Exception as e:
-                    st.error(f"Ralat sambungan: {e}")
+                st.error(f"Ralat sambungan: {e}")
 
     elif menu == "📋 Senarai Data Asal":
         st.header(f"Rekod Data Penuh: {car_choice}")
