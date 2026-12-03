@@ -28,7 +28,7 @@ car_choice = st.sidebar.selectbox("Pilih Kenderaan", ["Myvi", "Exora"])
 @st.cache_data(ttl=10)
 def load_data(url):
     try:
-        df = pd.read_csv(url)
+        df = pd.read_csv(url, dtype=str)
         return df
     except Exception:
         return None
@@ -38,10 +38,13 @@ data_url = SHEET_URLS[car_choice]
 df = load_data(data_url)
 
 if df is not None and not df.empty:
+    # Bersihkan nama lajur (buang ruang kosong tersembunyi)
+    df.columns = [c.strip() for c in df.columns]
+
     expected_cols = ["Tarikh", "RM", "Harga_Seliter", "Liter", "Odometer"]
     for col in expected_cols:
         if col not in df.columns:
-            df[col] = 0
+            df[col] = "0"
 
     df = df.dropna(subset=["Tarikh"])
 
@@ -53,10 +56,10 @@ if df is not None and not df.empty:
         errors="coerce"
     )
 
+    # Buang SEMUA aksara selain digit dan titik perpuluhan (koma, non-breaking space, RM, km, dll.)
     for col in ["RM", "Harga_Seliter", "Liter", "Odometer"]:
-        if df[col].dtype == object:
-            df[col] = df[col].astype(str).str.replace(",", "", regex=False).str.replace("RM", "", regex=False).str.strip()
-        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+        cleaned = df[col].astype(str).str.replace(r"[^\d.]", "", regex=True)
+        df[col] = pd.to_numeric(cleaned, errors="coerce").fillna(0)
 
     # Susun ikut tarikh supaya pengiraan odometer sentiasa tepat
     df = df.sort_values("Tarikh_Parsed").reset_index(drop=True)
@@ -71,7 +74,7 @@ if df is not None and not df.empty:
 
         total_rm = df["RM"].sum()
         total_liter = df["Liter"].sum()
-        avg_price = df["Harga_Seliter"].mean() if len(df) > 0 else 0
+        avg_price = df[df["Harga_Seliter"] > 0]["Harga_Seliter"].mean() if len(df) > 0 else 0
 
         valid_odo = df[df["Odometer"] > 0]["Odometer"]
         latest_odo = valid_odo.max() if len(valid_odo) > 0 else 0
