@@ -2,7 +2,6 @@ import streamlit as st
 import pandas as pd
 import datetime
 import requests
-import json
 
 # Konfigurasi Halaman Streamlit
 st.set_page_config(
@@ -31,7 +30,7 @@ def load_data(url):
     try:
         df = pd.read_csv(url)
         return df
-    except Exception as e:
+    except Exception:
         return None
 
 # Muat turun data
@@ -45,13 +44,18 @@ if df is not None and not df.empty:
             df[col] = 0
 
     df = df.dropna(subset=["Tarikh"])
-    
-    df["Tarikh_Parsed"] = pd.to_datetime(df["Tarikh"], format="%d/%m/%Y", errors="coerce")
-    df["Tarikh_Parsed"] = df["Tarikh_Parsed"].fillna(pd.to_datetime(df["Tarikh"], errors="coerce"))
-    
+
+    # Tukar semua variasi format tarikh dengan selamat (Pandas 2.0+)
+    df["Tarikh_Parsed"] = pd.to_datetime(
+        df["Tarikh"].astype(str).str.strip(),
+        format="mixed",
+        dayfirst=True,
+        errors="coerce"
+    )
+
     for col in ["RM", "Harga_Seliter", "Liter", "Odometer"]:
         if df[col].dtype == object:
-            df[col] = df[col].astype(str).str.replace(",", "").str.strip()
+            df[col] = df[col].astype(str).str.replace(",", "", regex=False).str.replace("RM", "", regex=False).str.strip()
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
 
     # Susun ikut tarikh supaya pengiraan odometer sentiasa tepat
@@ -68,13 +72,9 @@ if df is not None and not df.empty:
         total_rm = df["RM"].sum()
         total_liter = df["Liter"].sum()
         avg_price = df["Harga_Seliter"].mean() if len(df) > 0 else 0
-        
+
         valid_odo = df[df["Odometer"] > 0]["Odometer"]
-        
-        # Jumlah Jarak = Bacaan odometer terkini (kumulatif)
         latest_odo = valid_odo.max() if len(valid_odo) > 0 else 0
-        
-        # Jarak direkodkan (untuk kiraan kecekapan keseluruhan yang tepat)
         tracked_km = (valid_odo.max() - valid_odo.min()) if len(valid_odo) > 1 else 0
         km_per_liter = (tracked_km / total_liter) if total_liter > 0 else 0
 
@@ -87,7 +87,7 @@ if df is not None and not df.empty:
 
         st.divider()
 
-        # --- BAHAGIAN BARU: KECEKAPAN SETIAP 6 BULAN ---
+        # --- ANALISIS KECEKAPAN SETIAP 6 BULAN ---
         st.subheader("📉 Trend Kecekapan Minyak Setiap 6 Bulan (km/L)")
         st.caption("H1 = Januari–Jun | H2 = Julai–Disember")
 
@@ -108,7 +108,6 @@ if df is not None and not df.empty:
                     curr_max_odo = odo_group.max()
                     curr_min_odo = odo_group.min()
 
-                    # Guna beza dengan odometer akhir 6 bulan sebelumnya supaya jurang antara tempoh dikira
                     if prev_max_odo is not None and curr_max_odo > prev_max_odo:
                         jarak_6m = curr_max_odo - prev_max_odo
                     else:
@@ -128,17 +127,17 @@ if df is not None and not df.empty:
                 })
 
             df_6m = pd.DataFrame(records_6m)
-            
+
             chart_6m = df_6m.dropna(subset=["Kecekapan (km/L)"]).set_index("Tempoh (6 Bulan)")["Kecekapan (km/L)"]
             if not chart_6m.empty:
                 st.line_chart(chart_6m)
             else:
-                st.info("Data odometer tidak mencukupi untuk memplot graf kecekapan 6 bulan.")
+                st.warning("Data tarikh dijumpai, tetapi tiada beza bacaan odometer yang sah untuk mengira km/L.")
 
-            with st.expander("Lihat Jadual Terperinci Kecekapan 6 Bulan"):
+            with st.expander("Lihat Jadual Terperinci Kecekapan 6 Bulan", expanded=True):
                 st.dataframe(df_6m, use_container_width=True)
         else:
-            st.info("Sila lengkapkan tarikh untuk melihat analisis kecekapan 6 bulan.")
+            st.warning("Tiada tarikh yang sah dapat dibaca daripada lajur 'Tarikh'. Semak tab 'Senarai Data Asal'.")
 
         st.divider()
 
@@ -149,7 +148,7 @@ if df is not None and not df.empty:
                 Jumlah_Liter=("Liter", "sum"),
                 Jumlah_Isian=("RM", "count")
             ).reset_index()
-            
+
             st.dataframe(yearly_summary, use_container_width=True)
             st.bar_chart(yearly_summary.set_index("Tahun")["Jumlah_RM"])
         else:
@@ -164,7 +163,11 @@ if df is not None and not df.empty:
         st.header(f"Tambah Rekod Pengisian Baru ({car_choice})")
         st.markdown("Masukkan butiran pengisian minyak. Tekan butang **Hantar ke Google Sheets** di bawah dan data akan terus masuk secara automatik!")
 
-        input_mode = st.radio("Pilih Cara Pengisian:", ["Masukkan Jumlah (RM) -> Kira Liter Auto", "Masukkan Jumlah (Liter) -> Kira RM Auto"], horizontal=True)
+        input_mode = st.radio(
+            "Pilih Cara Pengisian:",
+            ["Masukkan Jumlah (RM) -> Kira Liter Auto", "Masukkan Jumlah (Liter) -> Kira RM Auto"],
+            horizontal=True
+        )
 
         input_tarikh = st.date_input("Tarikh Pengisian", datetime.date.today())
         input_harga_seliter = st.number_input("Harga Seliter (RM/L)", value=2.05, min_value=0.0, format="%.2f")
@@ -190,7 +193,7 @@ if df is not None and not df.empty:
                 "Liter": round(input_liter, 2),
                 "Odometer": int(input_odometer)
             }
-            
+
             try:
                 response = requests.post(APPS_SCRIPT_URL, json=payload)
                 if response.status_code == 200:
