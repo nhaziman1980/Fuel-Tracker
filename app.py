@@ -13,7 +13,7 @@ st.set_page_config(
 # Pautan CSV Google Sheets & Web App URL Apps Script
 SHEET_URLS = {
     "Myvi": "https://docs.google.com/spreadsheets/d/1KtqoUqeRxkgmjN-Y_YR918tRgYqsVUTDvEFszFSY-ig/export?format=csv&gid=1440292538",
-    "Exora": "https://docs.google.com/spreadsheets/d/1KtqoUqeRxkgmjN-Y_YR918tRgYqsVUTDvEFszFSY-ig/export?format=csv&gid=0"
+    "Exora": "https://docs.google.com/spreadsheets/d/1KtqoUqeRxkgmjN-Y_YR918tRgYqsVUTDvEFszFSY-ig/export?format=csv&gid=1956630631"
 }
 
 # URL Web App Google Apps Script anda
