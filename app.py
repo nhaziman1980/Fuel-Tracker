@@ -173,7 +173,7 @@ if df is not None and not df.empty:
         )
 
         input_tarikh = st.date_input("Tarikh Pengisian", datetime.date.today())
-        input_harga_seliter = st.number_input("Harga Seliter (RM/L)", value=2.05, min_value=0.0, format="%.2f")
+        input_harga_seliter = st.number_input("Harga Seliter (RM/L)", value=1.99, min_value=0.0, format="%.2f")
 
         if "RM" in input_mode:
             input_rm = st.number_input("Jumlah Harga (RM)", min_value=0.0, format="%.2f")
